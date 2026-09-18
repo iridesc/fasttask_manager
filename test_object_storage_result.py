@@ -133,7 +133,23 @@ else:
     print("     RESULT_AUTO_TO_S3_SIZE=1 后重跑本脚本。")
 
 # --------------------------------------------------------------------------- #
-section("6. 异步 AsyncManager")
+section("6. run：同步执行不外置，直接返回真实结果")
+run_resp = m.run(TASK, PARAMS)
+print(f"  state={run_resp['state']} result_type={run_resp.get('result_type')}")
+check("state=SUCCESS", run_resp["state"] == "SUCCESS", run_resp)
+check(
+    "同步执行不做外置（result_type=json）",
+    run_resp.get("result_type") == "json",
+    run_resp.get("result_type"),
+)
+check(
+    "拿到真实结果而非引用",
+    not looks_like_reference(run_resp["result"]),
+    run_resp["result"],
+)
+
+# --------------------------------------------------------------------------- #
+section("7. 异步 AsyncManager")
 
 
 async def async_suite():
