@@ -52,6 +52,35 @@ result = m.check(result_id)
 result = m.create_and_wait_result(params)
 ```
 
+### Large results (offloaded to object storage)
+
+当 FastTask 配置了 `RESULT_TYPE=S3/AUTO` 且结果较大时，`/check` 返回的 `result`
+不再是结果本身，而是对象存储引用（`result_type` 为 `"s3"`，含预签名下载地址）。
+Manager 会自动处理这种情况，**调用方拿到的始终是真实结果**：
+
+```python
+# create_and_wait_result 默认自动下载外置结果
+result = m.create_and_wait_result(task_name, params)
+
+# check 需要显式开启；默认原样返回带 result_type 的完整响应
+resp = m.check(task_name, result_id)                      # 原始响应
+resp = m.check(task_name, result_id, resolve_result=True)  # 自动下载后返回真实结果
+
+# 也可以显式下载（传响应或直接传预签名地址）
+result = m.download_result(resp)                    # 解析 JSON 并返回
+m.download_result(resp, local_path="result.json")   # 流式落盘，返回文件路径
+```
+
+异步版本用法相同（`await` 即可）：
+
+```python
+result = await am.create_and_wait_result(task_name, params)
+result = await am.check(task_name, result_id, resolve_result=True)
+result = await am.download_result(resp, local_path="result.json")
+```
+
+注：预签名地址自带鉴权，下载时不会携带 Basic 凭据（否则会破坏签名）。
+
 ### Upload a file
 
 ```python

@@ -6,6 +6,14 @@ from requests.auth import HTTPBasicAuth
 
 
 class BaseManager:
+    # 与 FastTask /check 响应的 result_type 取值保持一致：
+    # - json：result 就是任务结果
+    # - s3：result 是对象存储引用（含预签名下载地址）
+    # - text：result 是错误信息或状态文本
+    RESULT_TYPE_JSON = "json"
+    RESULT_TYPE_S3 = "s3"
+    RESULT_TYPE_TEXT = "text"
+
     def __init__(
         self,
         host: str,
@@ -99,6 +107,54 @@ class BaseManager:
 
     def revoke(self, result_id: str, **kwargs) -> dict:
         raise NotImplementedError("revoke must be implemented by subclass")
+
+    # ------------------------------------------------------------------ #
+    # 结果解析：兼容任务结果被外置到对象存储的情况
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def extract_result_reference(resp):
+        """取出 check 响应中的对象存储引用；非外置结果返回 None。"""
+        if not isinstance(resp, dict):
+            return None
+        if resp.get("result_type") != BaseManager.RESULT_TYPE_S3:
+            return None
+        result = resp.get("result")
+        if not isinstance(result, dict) or not result.get("url"):
+            return None
+        return result
+
+    @staticmethod
+    def _extract_result_url(resp_or_url):
+        """从 check 响应或直接给出的地址中取出下载 URL。"""
+        if isinstance(resp_or_url, str):
+            return resp_or_url
+        reference = BaseManager.extract_result_reference(resp_or_url)
+        if reference is None:
+            raise ValueError(
+                "响应中没有可下载的外置结果（result_type 不是 's3'）；"
+                "若结果已内联，直接取 result 字段即可"
+            )
+        return reference["url"]
+
+    def resolve_result(self, resp, **kwargs):
+        """把 check 响应解析为真实结果；外置结果会自动下载。"""
+        reference = self.extract_result_reference(resp)
+        if reference is None:
+            return resp.get("result") if isinstance(resp, dict) else resp
+        self.logger.debug(
+            f"{self.log_prefix}: result is offloaded "
+            f"({reference.get('uri')}), downloading..."
+        )
+        return self.download_result(reference["url"], **kwargs)
+
+    def download_result(self, resp_or_url, local_path=None, **kwargs):
+        """下载外置到对象存储的任务结果。
+
+        参数：
+        - resp_or_url：check 响应 dict，或直接给预签名下载地址
+        - local_path：给定时保存到该文件并返回路径；否则解析 JSON 后返回
+        """
+        raise NotImplementedError("download_result must be implemented by subclass")
 
     def create_and_wait_result(
         self,

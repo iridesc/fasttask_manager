@@ -153,6 +153,78 @@ class AsyncManager(BaseManager):
     async def _wait(self, seconds: int):
         await asyncio.sleep(seconds)
 
+    async def download_result(self, resp_or_url, local_path=None, **kwargs):
+        """下载外置到对象存储的任务结果。
+
+        - resp_or_url：check 响应 dict，或直接给预签名下载地址
+        - local_path：给定时流式保存到该文件并返回路径；否则解析 JSON 返回
+        """
+        url = self._extract_result_url(resp_or_url)
+        params = self._prepare_req_params(
+            tries=kwargs.get("tries"),
+            delay=kwargs.get("delay"),
+            req_timeout=kwargs.get("req_timeout"),
+            logger=kwargs.get("logger"),
+            log_prefix=kwargs.get("log_prefix"),
+            simple_error_log=kwargs.get("simple_error_log"),
+        )
+
+        result = None
+        async for attempt in AsyncRetrying(
+            stop=stop_after_attempt(params["tries"]),
+            wait=wait_fixed(params["delay"]),
+            retry=retry_if_exception_type((httpx.HTTPStatusError, httpx.RequestError)),
+        ):
+            with attempt:
+                req_start = time.time()
+                try:
+                    # 预签名地址自带鉴权，不能带 Basic 凭据（会破坏签名）
+                    async with httpx.AsyncClient(
+                        timeout=params["req_timeout"],
+                        verify=self.verify_ssl,
+                        trust_env=False,
+                    ) as client:
+                        if local_path is None:
+                            r = await client.get(url)
+                            r.raise_for_status()
+                            result = r.json()
+                        else:
+                            async with client.stream("GET", url) as r:
+                                r.raise_for_status()
+                                with open(local_path, "wb") as f:
+                                    async for chunk in r.aiter_bytes(64 * 1024):
+                                        f.write(chunk)
+                            result = local_path
+
+                    params["logger"].debug(
+                        f"{params['log_prefix']}: download_result url={url} "
+                        f"cost={round(time.time() - req_start)}s"
+                    )
+                except Exception as e:
+                    error = (
+                        str(e)
+                        if params["simple_error_log"]
+                        else traceback.format_exc()
+                    )
+                    params["logger"].info(
+                        f"{params['log_prefix']}: download_result url={url} "
+                        f"cost={round(time.time() - req_start)}s error={error}"
+                    )
+                    raise e
+
+        return result
+
+    async def resolve_result(self, resp, **kwargs):
+        """把 check 响应解析为真实结果；外置结果会自动下载。"""
+        reference = self.extract_result_reference(resp)
+        if reference is None:
+            return resp.get("result") if isinstance(resp, dict) else resp
+        self.logger.debug(
+            f"{self.log_prefix}: result is offloaded "
+            f"({reference.get('uri')}), downloading..."
+        )
+        return await self.download_result(reference["url"], **kwargs)
+
     async def run(self, task_name: str, params: dict, **kwargs) -> dict:
         return await self._req(path=f"/run/{task_name}", data=params, **kwargs)
 
@@ -161,7 +233,14 @@ class AsyncManager(BaseManager):
         self.logger.debug(f"{log_prefix}: task creating...")
         return await self._req(path=f"/create/{task_name}", data=params, **kwargs)
 
-    async def check(self, task_name, result_id: str, **kwargs) -> dict:
+    async def check(
+        self, task_name, result_id: str, resolve_result: bool = False, **kwargs
+    ) -> dict:
+        """查询任务状态与结果。
+
+        resolve_result=True 时，若结果已外置到对象存储则自动下载并返回真实结果，
+        否则原样返回包含 result_type 的完整响应。
+        """
         resp = await self._req(
             path=f"/check/{task_name}",
             data={"result_id": result_id},
@@ -170,6 +249,8 @@ class AsyncManager(BaseManager):
         )
         log_prefix = kwargs.get("log_prefix", self.log_prefix)
         self.logger.debug(f"{log_prefix}: check task: {resp['state']}")
+        if resolve_result:
+            return await self.resolve_result(resp, **kwargs)
         return resp
 
     async def upload(self, file_path, **kwargs) -> str:
@@ -185,8 +266,14 @@ class AsyncManager(BaseManager):
         task_name: str,
         params: dict,
         check_gap: int = 15,
+        resolve_result: bool = True,
         **kwargs,
     ) -> dict:
+        """创建任务并等待结果。
+
+        resolve_result=True（默认）时，外置到对象存储的结果会被自动下载后返回，
+        调用方拿到的始终是真实结果；设为 False 则返回原始 result 字段。
+        """
         start = time.time()
         log_prefix = kwargs.get("log_prefix", self.log_prefix)
 
@@ -205,6 +292,8 @@ class AsyncManager(BaseManager):
 
             elif resp["state"] == "SUCCESS":
                 self.logger.info(f"{log_prefix}: cost: {time.time() - start}")
+                if resolve_result:
+                    return await self.resolve_result(resp, **kwargs)
                 return resp["result"]
 
             await self._wait(check_gap)
