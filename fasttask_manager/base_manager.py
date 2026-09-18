@@ -129,7 +129,7 @@ class BaseManager:
 
     @staticmethod
     def _extract_result_url(resp_or_url):
-        """从 check 响应或直接给出的地址中取出下载 URL。"""
+        """从 check 响应或直接给出的地址中取出下载 URL（可能是相对路径）。"""
         if isinstance(resp_or_url, str):
             return resp_or_url
         reference = BaseManager.extract_result_reference(resp_or_url)
@@ -146,6 +146,12 @@ class BaseManager:
                 f"url_error={reference.get('url_error')!r}；"
                 "可重新调用 check 以获取新的下载地址"
             )
+        return url
+
+    def _absolute_url(self, url):
+        """服务端只返回相对路径（它不需要知道自己的对外地址），这里用服务地址补全。"""
+        if url.startswith("/"):
+            return f"{self.url}{url}"
         return url
 
     def resolve_result(self, resp, **kwargs):

@@ -145,7 +145,7 @@ class Manager(BaseManager):
         - resp_or_url：check 响应 dict，或直接给预签名下载地址
         - local_path：给定时流式保存到该文件并返回路径；否则解析 JSON 返回
         """
-        url = self._extract_result_url(resp_or_url)
+        url = self._absolute_url(self._extract_result_url(resp_or_url))
         params = self._prepare_req_params(
             tries=kwargs.get("tries"),
             delay=kwargs.get("delay"),
