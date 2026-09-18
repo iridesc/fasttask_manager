@@ -113,13 +113,17 @@ class BaseManager:
     # ------------------------------------------------------------------ #
     @staticmethod
     def extract_result_reference(resp):
-        """取出 check 响应中的对象存储引用；非外置结果返回 None。"""
+        """取出 check 响应中的对象存储引用；非外置结果返回 None。
+
+        只认 ``result_type``，不要求 ``url`` 一定可用：服务端预签名失败时会返回
+        带 ``url_error`` 的引用，这仍然是外置结果，不能当成内联结果使用。
+        """
         if not isinstance(resp, dict):
             return None
         if resp.get("result_type") != BaseManager.RESULT_TYPE_S3:
             return None
         result = resp.get("result")
-        if not isinstance(result, dict) or not result.get("url"):
+        if not isinstance(result, dict):
             return None
         return result
 
@@ -134,7 +138,15 @@ class BaseManager:
                 "响应中没有可下载的外置结果（result_type 不是 's3'）；"
                 "若结果已内联，直接取 result 字段即可"
             )
-        return reference["url"]
+        url = reference.get("url")
+        if not url:
+            raise ValueError(
+                "外置结果没有可用的下载地址（服务端预签名失败）："
+                f"uri={reference.get('uri')!r} "
+                f"url_error={reference.get('url_error')!r}；"
+                "可重新调用 check 以获取新的下载地址"
+            )
+        return url
 
     def resolve_result(self, resp, **kwargs):
         """把 check 响应解析为真实结果；外置结果会自动下载。"""
