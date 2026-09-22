@@ -211,12 +211,17 @@ class Manager(BaseManager):
         return self._req(path=f"/create/{task_name}", data=params, **kwargs)
 
     def check(
-        self, task_name, result_id: str, resolve_result: bool = False, **kwargs
+        self, task_name, result_id: str, resolve_result: bool = True, **kwargs
     ) -> dict:
         """查询任务状态与结果。
 
-        resolve_result=True 时，若结果已外置到对象存储则自动下载并返回真实结果，
-        否则原样返回包含 result_type 的完整响应。
+        始终返回完整响应 ``{result_id, state, result_type, result}``。默认
+        （resolve_result=True）在任务成功且结果已外置到对象存储时，会把 ``result``
+        就地替换成下载并解析后的真实结果，调用方无需关心外置细节；任务未结束
+        时原样返回，仍可用 ``resp["state"]`` 判断状态。
+
+        resolve_result=False 时不做任何解析，``result`` 保持服务端原样
+        （外置结果为 ``{size_bytes, sha256, url, expires_at}`` 引用）。
         """
         resp = self._req(
             path=f"/check/{task_name}",
@@ -226,8 +231,15 @@ class Manager(BaseManager):
         )
         log_prefix = kwargs.get("log_prefix", self.log_prefix)
         self.logger.debug(f"{log_prefix}: check task: {resp['state']}")
-        if resolve_result:
-            return self.resolve_result(resp, **kwargs)
+        if resolve_result and resp["state"] == "SUCCESS":
+            resolved = self.resolve_result(resp, **kwargs)
+            # 只有外置结果会下载出新对象；内联时 resolve_result 返回的就是原对象
+            if resolved is not resp["result"]:
+                resp = {
+                    **resp,
+                    "result": resolved,
+                    "result_type": self.RESULT_TYPE_JSON,
+                }
         return resp
 
     def upload(self, file_path, **kwargs) -> str:
@@ -258,7 +270,10 @@ class Manager(BaseManager):
         )
 
         while True:
-            resp = self.check(task_name, result_id=resp["id"], **kwargs)
+            # 内部一律不解析，是否解析由本方法的 resolve_result 决定
+            resp = self.check(
+                task_name, result_id=resp["id"], resolve_result=False, **kwargs
+            )
             self.logger.debug(f"{log_prefix}: {resp=}")
 
             if resp["state"] == "FAILURE":

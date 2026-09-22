@@ -253,12 +253,13 @@ class AsyncManager(BaseManager):
         return await self._req(path=f"/create/{task_name}", data=params, **kwargs)
 
     async def check(
-        self, task_name, result_id: str, resolve_result: bool = False, **kwargs
+        self, task_name, result_id: str, resolve_result: bool = True, **kwargs
     ) -> dict:
         """查询任务状态与结果。
 
-        resolve_result=True 时，若结果已外置到对象存储则自动下载并返回真实结果，
-        否则原样返回包含 result_type 的完整响应。
+        语义与 ``Manager.check`` 一致：始终返回完整响应，默认在任务成功且结果
+        已外置时把 ``result`` 就地替换成下载并解析后的真实结果；任务未结束时
+        原样返回，仍可用 ``resp["state"]`` 判断状态。
         """
         resp = await self._req(
             path=f"/check/{task_name}",
@@ -268,8 +269,15 @@ class AsyncManager(BaseManager):
         )
         log_prefix = kwargs.get("log_prefix", self.log_prefix)
         self.logger.debug(f"{log_prefix}: check task: {resp['state']}")
-        if resolve_result:
-            return await self.resolve_result(resp, **kwargs)
+        if resolve_result and resp["state"] == "SUCCESS":
+            resolved = await self.resolve_result(resp, **kwargs)
+            # 只有外置结果会下载出新对象；内联时 resolve_result 返回的就是原对象
+            if resolved is not resp["result"]:
+                resp = {
+                    **resp,
+                    "result": resolved,
+                    "result_type": self.RESULT_TYPE_JSON,
+                }
         return resp
 
     async def upload(self, file_path, **kwargs) -> str:
@@ -302,7 +310,10 @@ class AsyncManager(BaseManager):
         )
 
         while True:
-            resp = await self.check(task_name, result_id=resp["id"], **kwargs)
+            # 内部一律不解析，是否解析由本方法的 resolve_result 决定
+            resp = await self.check(
+                task_name, result_id=resp["id"], resolve_result=False, **kwargs
+            )
             self.logger.debug(f"{log_prefix}: {resp=}")
 
             if resp["state"] == "FAILURE":

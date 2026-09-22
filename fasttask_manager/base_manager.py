@@ -99,7 +99,7 @@ class BaseManager:
     def create_task(self, task_name: str, params: dict, **kwargs) -> dict:
         raise NotImplementedError("create_task must be implemented by subclass")
 
-    def check(self, task_name, result_id: str, **kwargs) -> dict:
+    def check(self, task_name, result_id: str, resolve_result: bool = True, **kwargs) -> dict:
         raise NotImplementedError("check must be implemented by subclass")
 
     def upload(self, file_path, **kwargs) -> str:

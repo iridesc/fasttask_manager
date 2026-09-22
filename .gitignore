@@ -5,3 +5,4 @@ env
 .venv
 test_project/*
 fasttask_manager.egg-info/*
+download_README*.md

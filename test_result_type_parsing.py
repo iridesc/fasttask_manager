@@ -6,12 +6,14 @@
   3. 旧版服务端（无 result_type）：打印 warning 并按内联处理
   4. 未知 result_type、result 格式不符、响应不是 dict、引用缺 url：直接报错
   5. create_and_wait_result 遇到 REVOKED：抛出异常（不再无限等待）
+  6. check 默认行为：始终返回完整响应，成功且外置时回填 result
 
 用法：
     python test_result_type_parsing.py
 """
 
 import asyncio
+import inspect
 import logging
 
 from fasttask_manager import Manager
@@ -214,6 +216,94 @@ check(
     "异步版遇到 REVOKED",
     _async_error is not None and "revoked" in _async_error,
     _async_error,
+)
+
+section("6. check 默认行为（resolve_result=True，回填 result）")
+
+
+class _StubCheckManager(Manager):
+    """注入 check 响应，验证 check 的默认解析行为（不联网）。"""
+
+    def __init__(self):
+        super().__init__(
+            host="127.0.0.1", port=1, logger=logging.getLogger("stub-check")
+        )
+        self.next_resp = None
+
+    def _req(self, path, data=None, method="p", **kwargs):
+        return self.next_resp
+
+    def download_result(self, resp_or_url, local_path=None, **kwargs):
+        return {"downloaded": "real"}
+
+
+stub = _StubCheckManager()
+
+stub.next_resp = {
+    "result_id": "r1",
+    "state": "PENDING",
+    "result_type": "text",
+    "result": "None",
+}
+pending = stub.check("demo", "r1")
+check(
+    "PENDING 时原样返回完整响应（state 可用）",
+    pending["state"] == "PENDING" and pending["result"] == "None",
+    pending,
+)
+
+stub.next_resp = {
+    "result_id": "r1",
+    "state": "SUCCESS",
+    "result_type": "s3",
+    "result": REFERENCE,
+}
+success = stub.check("demo", "r1")
+check(
+    "SUCCESS + 外置：result 回填为真实结果",
+    success["result"] == {"downloaded": "real"},
+    success,
+)
+check("state 保留", success["state"] == "SUCCESS", success)
+check("result_type 回填为 json", success["result_type"] == "json", success)
+check("原响应对象未被就地修改", stub.next_resp["result"] is REFERENCE, stub.next_resp)
+
+stub.next_resp = {
+    "result_id": "r1",
+    "state": "SUCCESS",
+    "result_type": "s3",
+    "result": REFERENCE,
+}
+raw = stub.check("demo", "r1", resolve_result=False)
+check("resolve_result=False 时保留引用", raw["result"] is REFERENCE, raw)
+
+stub.next_resp = {
+    "result_id": "r1",
+    "state": "SUCCESS",
+    "result_type": "json",
+    "result": {"a": 1},
+}
+inline = stub.check("demo", "r1")
+check(
+    "内联结果原样返回",
+    inline["result"] == {"a": 1} and inline["result_type"] == "json",
+    inline,
+)
+
+check(
+    "check 默认 resolve_result=True",
+    inspect.signature(Manager.check).parameters["resolve_result"].default is True,
+)
+check(
+    "create_and_wait_result 默认 resolve_result=True",
+    inspect.signature(Manager.create_and_wait_result)
+    .parameters["resolve_result"]
+    .default
+    is True,
+)
+check(
+    "AsyncManager.check 默认 resolve_result=True",
+    inspect.signature(AsyncManager.check).parameters["resolve_result"].default is True,
 )
 
 print(f"\n{'=' * 62}")

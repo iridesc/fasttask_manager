@@ -4,6 +4,9 @@
 （RESULT_TYPE=S3/AUTO 且 RESULT_AUTO_TO_S3_SIZE 设得较小），
 脚本会完整验证自动下载路径；否则只验证内联路径并给出提示。
 
+验证的默认行为（resolve_result 默认 True）：``check`` 始终返回完整响应，
+任务成功且结果外置时 ``result`` 会被替换成下载并解析后的真实结果。
+
 用法：
     export FASTTASK_HOST=127.0.0.1
     export FASTTASK_PORT=19800
@@ -67,11 +70,12 @@ def looks_like_reference(value):
     )
 
 
-def wait_success(manager, result_id, timeout=60):
+def wait_success(manager, result_id, timeout=60, resolve_result=False):
+    """轮询到任务结束，默认返回未解析的原始响应（便于观察 result_type）。"""
     deadline = time.time() + timeout
     latest = None
     while time.time() < deadline:
-        latest = manager.check(TASK, result_id)
+        latest = manager.check(TASK, result_id, resolve_result=resolve_result)
         if latest["state"] in ("SUCCESS", "FAILURE", "REVOKED"):
             return latest
         time.sleep(CHECK_GAP)
@@ -87,6 +91,12 @@ section("1. check 原始响应包含 result_type")
 created = m.create_task(TASK, PARAMS)
 check("create_task 返回 id", bool(created.get("id")), created)
 result_id = created["id"]
+immediate = m.check(TASK, result_id)
+check(
+    "任务未结束时 check 仍返回完整响应",
+    isinstance(immediate, dict) and "state" in immediate,
+    immediate,
+)
 resp = wait_success(m, result_id)
 check("响应包含 result_type 字段", "result_type" in resp, sorted(resp))
 check("state=SUCCESS", resp["state"] == "SUCCESS", resp)
@@ -103,9 +113,40 @@ if offloaded:
         sorted(reference),
     )
 
-    section("2. check(resolve_result=True) 自动下载")
-    resolved = m.check(TASK, result_id, resolve_result=True)
-    check("返回真实结果而非引用", not looks_like_reference(resolved), resolved)
+    section("2. check 默认自动下载并回填 result（仍是完整响应）")
+    default_resp = m.check(TASK, result_id)
+    check(
+        "仍是完整响应（state 可用于判断）",
+        default_resp.get("state") == "SUCCESS",
+        default_resp,
+    )
+    check(
+        "result 已是真实结果而非引用",
+        not looks_like_reference(default_resp["result"]),
+        default_resp["result"],
+    )
+    check(
+        "result_type 已回填为 json",
+        default_resp["result_type"] == "json",
+        default_resp["result_type"],
+    )
+    check(
+        "result_id 等字段保持",
+        default_resp.get("result_id") == resp.get("result_id"),
+        default_resp,
+    )
+    check(
+        "与显式 resolve_result=True 一致",
+        m.check(TASK, result_id, resolve_result=True)["result"]
+        == default_resp["result"],
+    )
+    raw_resp = m.check(TASK, result_id, resolve_result=False)
+    check(
+        "resolve_result=False 时保留引用",
+        looks_like_reference(raw_resp["result"]),
+        raw_resp["result"],
+    )
+    resolved = default_resp["result"]
 
     section("3. download_result 显式下载")
     downloaded = m.download_result(resp)
@@ -169,7 +210,8 @@ async def async_suite():
     deadline = time.time() + 60
     resp = None
     while time.time() < deadline:
-        resp = await am.check(TASK, result_id)
+        # 用 resolve_result=False 观察服务端原始形态
+        resp = await am.check(TASK, result_id, resolve_result=False)
         if resp["state"] in ("SUCCESS", "FAILURE", "REVOKED"):
             break
         await asyncio.sleep(CHECK_GAP)
@@ -179,9 +221,20 @@ async def async_suite():
         check("异步内联结果解析", not looks_like_reference(resp["result"]), resp["result"])
         return
 
-    resolved = await am.check(TASK, result_id, resolve_result=True)
-    check("异步自动下载并解析", not looks_like_reference(resolved), resolved)
-    check("与同步结果一致", resolved == m.check(TASK, result_id, resolve_result=True))
+    default_resp = await am.check(TASK, result_id)
+    check(
+        "异步默认回填 result（仍是完整响应）",
+        default_resp.get("state") == "SUCCESS",
+        default_resp,
+    )
+    check(
+        "异步 result 已是真实结果",
+        not looks_like_reference(default_resp["result"]),
+        default_resp["result"],
+    )
+    check(
+        "与同步结果一致", default_resp["result"] == m.check(TASK, result_id)["result"]
+    )
 
     if os.path.exists(LOCAL_FILE):
         os.remove(LOCAL_FILE)
