@@ -58,12 +58,12 @@ def manager_kwargs():
 
 
 def looks_like_reference(value):
-    """外置结果的引用对象形如 {uri, url, size_bytes, sha256, expires_at}。"""
+    """外置结果的引用对象形如 {size_bytes, sha256, url, expires_at}。"""
     return (
         isinstance(value, dict)
         and "url" in value
-        and "uri" in value
         and "sha256" in value
+        and "expires_at" in value
     )
 
 
@@ -97,7 +97,11 @@ print(f"  result_type = {resp['result_type']}"
 if offloaded:
     reference = resp["result"]
     check("引用包含预签名 url", bool(reference.get("url")), reference)
-    check("引用包含 uri", str(reference.get("uri", "")).startswith("s3://"), reference)
+    check(
+        "引用只含四个字段（size_bytes / sha256 / url / expires_at）",
+        set(reference) == {"size_bytes", "sha256", "url", "expires_at"},
+        sorted(reference),
+    )
 
     section("2. check(resolve_result=True) 自动下载")
     resolved = m.check(TASK, result_id, resolve_result=True)
@@ -133,20 +137,24 @@ else:
     print("     RESULT_AUTO_TO_S3_SIZE=1 后重跑本脚本。")
 
 # --------------------------------------------------------------------------- #
-section("6. run：同步执行不外置，直接返回真实结果")
+section("6. run：同步执行的返回同样遵循外置规则")
 run_resp = m.run(TASK, PARAMS)
 print(f"  state={run_resp['state']} result_type={run_resp.get('result_type')}")
 check("state=SUCCESS", run_resp["state"] == "SUCCESS", run_resp)
-check(
-    "同步执行不做外置（result_type=json）",
-    run_resp.get("result_type") == "json",
-    run_resp.get("result_type"),
-)
-check(
-    "拿到真实结果而非引用",
-    not looks_like_reference(run_resp["result"]),
-    run_resp["result"],
-)
+if run_resp.get("result_type") == "s3":
+    # 服务端在 AUTO 模式下结果超过阈值时，同步执行同样会外置并返回引用
+    resolved_run = m.resolve_result(run_resp)
+    check(
+        "外置时能取到真实结果",
+        not looks_like_reference(resolved_run),
+        resolved_run,
+    )
+else:
+    check(
+        "内联时直接返回真实结果",
+        not looks_like_reference(run_resp["result"]),
+        run_resp["result"],
+    )
 
 # --------------------------------------------------------------------------- #
 section("7. 异步 AsyncManager")

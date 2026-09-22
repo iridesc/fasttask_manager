@@ -112,19 +112,51 @@ class BaseManager:
     # 结果解析：兼容任务结果被外置到对象存储的情况
     # ------------------------------------------------------------------ #
     @staticmethod
-    def extract_result_reference(resp):
-        """取出 check 响应中的对象存储引用；非外置结果返回 None。
+    def _parse_result_type(resp):
+        """解析响应里的 ``result_type``，返回 ``(result_type, is_legacy)``。
 
-        只认 ``result_type``，不要求 ``url`` 一定可用：服务端预签名失败时会返回
-        带 ``url_error`` 的引用，这仍然是外置结果，不能当成内联结果使用。
+        - 取值合法：``("json" / "s3" / "text", False)``
+        - 字段缺失：返回 ``(None, True)``，由调用方告警并按旧版服务端处理
+        - 取值未知或响应不是 dict：直接报错（客户端与服务端版本不匹配；
+          静默按内联处理会把引用对象或错误文本当成任务结果）
         """
         if not isinstance(resp, dict):
+            raise TypeError(f"check 响应必须是 dict，实际为 {type(resp).__name__}")
+        result_type = resp.get("result_type")
+        if result_type is None:
+            return None, True
+        if result_type not in (
+            BaseManager.RESULT_TYPE_JSON,
+            BaseManager.RESULT_TYPE_S3,
+            BaseManager.RESULT_TYPE_TEXT,
+        ):
+            raise ValueError(
+                f"未知的 result_type={result_type!r}"
+                "（客户端与服务端版本可能不匹配）"
+            )
+        return result_type, False
+
+    @classmethod
+    def extract_result_reference(cls, resp):
+        """取出 check 响应中的对象存储引用；非外置结果返回 None。
+
+        只认 ``result_type == "s3"``：这种形态下 ``result`` 必须是引用对象
+        （``size_bytes`` / ``sha256`` / ``url`` / ``expires_at``），格式不符直接报错，
+        不静默降级成内联结果（那会把引用对象当成任务结果返回）。
+
+        旧版服务端（无 ``result_type`` 字段）返回 None，由调用方按内联处理。
+        """
+        result_type, _ = cls._parse_result_type(resp)
+        if result_type != cls.RESULT_TYPE_S3:
             return None
-        if resp.get("result_type") != BaseManager.RESULT_TYPE_S3:
-            return None
-        result = resp.get("result")
+        if "result" not in resp:
+            raise ValueError(f"result_type=s3 但响应里没有 result 字段：{resp!r}")
+        result = resp["result"]
         if not isinstance(result, dict):
-            return None
+            raise ValueError(
+                "result_type=s3 但 result 不是引用对象"
+                f"（是 {type(result).__name__}）：{result!r}"
+            )
         return result
 
     @staticmethod
@@ -141,9 +173,8 @@ class BaseManager:
         url = reference.get("url")
         if not url:
             raise ValueError(
-                "外置结果没有可用的下载地址（服务端预签名失败）："
-                f"uri={reference.get('uri')!r} "
-                f"url_error={reference.get('url_error')!r}；"
+                "外置结果引用里没有下载地址（服务端未返回 url）："
+                f"reference={reference!r}；"
                 "可重新调用 check 以获取新的下载地址"
             )
         return url
@@ -155,15 +186,28 @@ class BaseManager:
         return url
 
     def resolve_result(self, resp, **kwargs):
-        """把 check 响应解析为真实结果；外置结果会自动下载。"""
+        """把 check 响应解析为真实结果。
+
+        按 ``result_type`` 分派：``json`` / ``text`` 直接返回 ``result`` 内容；
+        ``s3`` 取引用里的下载地址、下载并解析（任一环节失败直接抛错，不隐短）；
+        旧版服务端没有 ``result_type`` 时打印 warning 并按内联结果处理。
+        """
+        result_type, is_legacy = self._parse_result_type(resp)
+        if is_legacy:
+            self.logger.warning(
+                f"{self.log_prefix}: 响应缺少 result_type 字段（服务端疑似旧版本），"
+                "已按内联结果处理；请尽快升级服务端以支持结果外置"
+            )
+            return resp["result"]
+        if result_type != self.RESULT_TYPE_S3:
+            return resp["result"]
+
         reference = self.extract_result_reference(resp)
-        if reference is None:
-            return resp.get("result") if isinstance(resp, dict) else resp
         self.logger.debug(
             f"{self.log_prefix}: result is offloaded "
-            f"({reference.get('uri')}), downloading..."
+            f"(size_bytes={reference.get('size_bytes')}), downloading..."
         )
-        return self.download_result(reference["url"], **kwargs)
+        return self.download_result(self._extract_result_url(resp), **kwargs)
 
     def download_result(self, resp_or_url, local_path=None, **kwargs):
         """下载外置到对象存储的任务结果。
@@ -173,6 +217,19 @@ class BaseManager:
         - local_path：给定时保存到该文件并返回路径；否则解析 JSON 后返回
         """
         raise NotImplementedError("download_result must be implemented by subclass")
+
+    @staticmethod
+    def _transfer_hint(headers):
+        """日志用：本次下载的传输形态（编码 + 传输字节数）。
+
+        ``transferred`` 是**传输层**的字节数：服务端开启传输压缩时它是压缩后的长度，
+        流式压缩（分块传输）时甚至拿不到（显示 ``chunked``），因此不能当结果大小用。
+        结果大小看下载完成后的 ``size``，那是解压后的真实字节数，与 ``size_bytes``
+        同一口径。
+        """
+        encoding = headers.get("content-encoding") or "identity"
+        length = headers.get("content-length") or "chunked"
+        return f"encoding={encoding} transferred={length}"
 
     def create_and_wait_result(
         self,

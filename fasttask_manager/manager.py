@@ -1,3 +1,4 @@
+import os
 import time
 import requests
 import traceback
@@ -181,18 +182,25 @@ class Manager(BaseManager):
             params["logger"].debug(
                 f"{params['log_prefix']}: download_result url={url} "
                 f"cost={round(time.time() - req_start)}s "
-                f"size={r.headers.get('content-length')}"
+                f"{self._transfer_hint(r.headers)}"
             )
             return r
 
         response = fetch()
         if local_path is None:
-            return response.json()
-
-        with open(local_path, "wb") as f:
-            for chunk in response.iter_content(chunk_size=64 * 1024):
-                f.write(chunk)
-        return local_path
+            result = response.json()
+            size = len(response.content)
+        else:
+            with open(local_path, "wb") as f:
+                for chunk in response.iter_content(chunk_size=64 * 1024):
+                    f.write(chunk)
+            result = local_path
+            size = os.path.getsize(local_path)
+        # size 是解压后的真实内容大小，与 check 响应里的 size_bytes 同口径
+        params["logger"].debug(
+            f"{params['log_prefix']}: download_result done url={url} size={size}"
+        )
+        return result
 
     def run(self, task_name: str, params: dict, **kwargs) -> dict:
         return self._req(path=f"/run/{task_name}", data=params, **kwargs)
@@ -256,6 +264,11 @@ class Manager(BaseManager):
             if resp["state"] == "FAILURE":
                 self.logger.info(f"{log_prefix}: cost: {time.time() - start}")
                 raise Exception(f"task: {resp['result']}")
+
+            elif resp["state"] == "REVOKED":
+                # 被撤销的任务不会再产生结果，不能继续等下去
+                self.logger.info(f"{log_prefix}: cost: {time.time() - start}")
+                raise Exception(f"task revoked: {resp['result']}")
 
             elif resp["state"] == "SUCCESS":
                 self.logger.info(f"{log_prefix}: cost: {time.time() - start}")

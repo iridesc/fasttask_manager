@@ -1,3 +1,4 @@
+import os
 import time
 import asyncio
 import httpx
@@ -184,21 +185,31 @@ class AsyncManager(BaseManager):
                         verify=self.verify_ssl,
                         trust_env=False,
                     ) as client:
+                        transfer = ""
                         if local_path is None:
                             r = await client.get(url)
                             r.raise_for_status()
                             result = r.json()
+                            size = len(r.content)
+                            transfer = self._transfer_hint(r.headers)
                         else:
                             async with client.stream("GET", url) as r:
                                 r.raise_for_status()
+                                transfer = self._transfer_hint(r.headers)
                                 with open(local_path, "wb") as f:
                                     async for chunk in r.aiter_bytes(64 * 1024):
                                         f.write(chunk)
                             result = local_path
+                            size = os.path.getsize(local_path)
 
                     params["logger"].debug(
                         f"{params['log_prefix']}: download_result url={url} "
-                        f"cost={round(time.time() - req_start)}s"
+                        f"cost={round(time.time() - req_start)}s {transfer}"
+                    )
+                    # size 是解压后的真实内容大小，与 check 响应里的 size_bytes 同口径
+                    params["logger"].debug(
+                        f"{params['log_prefix']}: download_result done "
+                        f"url={url} size={size}"
                     )
                 except Exception as e:
                     error = (
@@ -215,15 +226,23 @@ class AsyncManager(BaseManager):
         return result
 
     async def resolve_result(self, resp, **kwargs):
-        """把 check 响应解析为真实结果；外置结果会自动下载。"""
+        """与 ``BaseManager.resolve_result`` 同语义，外置结果改为异步下载。"""
+        result_type, is_legacy = self._parse_result_type(resp)
+        if is_legacy:
+            self.logger.warning(
+                f"{self.log_prefix}: 响应缺少 result_type 字段（服务端疑似旧版本），"
+                "已按内联结果处理；请尽快升级服务端以支持结果外置"
+            )
+            return resp["result"]
+        if result_type != self.RESULT_TYPE_S3:
+            return resp["result"]
+
         reference = self.extract_result_reference(resp)
-        if reference is None:
-            return resp.get("result") if isinstance(resp, dict) else resp
         self.logger.debug(
             f"{self.log_prefix}: result is offloaded "
-            f"({reference.get('uri')}), downloading..."
+            f"(size_bytes={reference.get('size_bytes')}), downloading..."
         )
-        return await self.download_result(reference["url"], **kwargs)
+        return await self.download_result(self._extract_result_url(resp), **kwargs)
 
     async def run(self, task_name: str, params: dict, **kwargs) -> dict:
         return await self._req(path=f"/run/{task_name}", data=params, **kwargs)
@@ -289,6 +308,11 @@ class AsyncManager(BaseManager):
             if resp["state"] == "FAILURE":
                 self.logger.info(f"{log_prefix}: cost: {time.time() - start}")
                 raise Exception(f"task: {resp['result']}")
+
+            elif resp["state"] == "REVOKED":
+                # 被撤销的任务不会再产生结果，不能继续等下去
+                self.logger.info(f"{log_prefix}: cost: {time.time() - start}")
+                raise Exception(f"task revoked: {resp['result']}")
 
             elif resp["state"] == "SUCCESS":
                 self.logger.info(f"{log_prefix}: cost: {time.time() - start}")

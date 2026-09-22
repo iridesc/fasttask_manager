@@ -81,6 +81,13 @@ result = await am.download_result(resp, local_path="result.json")
 
 注：预签名地址自带鉴权，下载时不会携带 Basic 凭据（否则会破坏签名）。
 
+结果形态严格按服务端的 `result_type` 处理，不做静默兜底：
+
+- `json` / `text`：直接返回 `result` 内容（内联结果与错误/状态文本保持原行为）
+- `s3`：取引用里的下载地址并下载解析；引用格式不符、缺下载地址、下载失败均**直接报错**
+- 未知的 `result_type`、响应不是对象：直接报错（客户端与服务端版本不匹配）
+- 服务端未返回 `result_type`（旧版本）：打印 warning 提醒尽快升级，并按内联结果处理
+
 ### Upload a file
 
 ```python
