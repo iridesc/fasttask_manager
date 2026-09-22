@@ -314,7 +314,7 @@ class AsyncManager(BaseManager):
             resp = await self.check(
                 task_name, result_id=resp["id"], resolve_result=False, **kwargs
             )
-            self.logger.debug(f"{log_prefix}: {resp=}")
+            self.logger.debug(f"{log_prefix}: resp={resp}")
 
             if resp["state"] == "FAILURE":
                 self.logger.info(f"{log_prefix}: cost: {time.time() - start}")
