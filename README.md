@@ -5,7 +5,8 @@ Manager for [fasttask](https://github.com/iridesc/fasttask)
 ## Installation
 
 ```bash
-pip install fasttask_manager
+pip install fasttask_manager            # 同步 Manager（只依赖 retry / requests）
+pip install fasttask_manager[async]     # 需要 AsyncManager 时（额外装 httpx / tenacity）
 ```
 
 ## Usage
@@ -21,6 +22,8 @@ m = Manager("127.0.0.1", port=8080, protocol="https")
 ```
 
 **Asynchronous Manager:**
+
+（需要异步依赖：`pip install fasttask_manager[async]`）
 
 ```python
 import asyncio

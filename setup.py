@@ -5,7 +5,7 @@ with open("README.md", "r") as fh:
 
 setuptools.setup(
     name="fasttask_manager",
-    version="0.7.0",
+    version="0.7.1",
     author="Irid",
     author_email="irid.zzy@gmail.com",
     description="fasttask's manager ",
@@ -20,5 +20,7 @@ setuptools.setup(
         "License :: OSI Approved :: MIT License",
         "Operating System :: OS Independent",
     ],
-    install_requires=["retry", "requests", "httpx", "tenacity"],
+    install_requires=["retry", "requests"],
+    # 异步 Manager 的依赖是可选的：同步场景不需要 httpx / tenacity
+    extras_require={"async": ["httpx", "tenacity"]},
 )
